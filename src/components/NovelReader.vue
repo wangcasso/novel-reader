@@ -1,0 +1,985 @@
+<script setup lang="ts">
+import { ref, computed, onMounted, onUnmounted } from "vue";
+import ChapterModal from "./ReaderComponents/ChapterModal.vue";
+import SettingsModal from "./ReaderSettings/SettingsModal.vue";
+import TextContent from "./ReaderComponents/TextContent.vue";
+import UploadSection from "./ReaderComponents/UploadSection.vue";
+import ControlButtons from "./ReaderControls/ControlButtons.vue";
+import ProgressBar from "./ReaderControls/ProgressBar.vue";
+
+interface ReadingRecord {
+  fileName: string;
+  content?: string;
+  currentLineIndex: number;
+  fontSize?: number;
+  timestamp: number;
+}
+
+interface ChapterInfo {
+  title: string;
+  lineIndex: number;
+  lineNumber: number;
+}
+
+interface NovelReaderState {
+  fileName: string;
+  lines: string[];
+  fileContent: string;
+  currentLineIndex: number; // 当前朗读位置（也是高亮位置）
+  fontSize: number;
+  isReading: boolean;
+  showSettings: boolean;
+  isSpeaking: boolean;
+  speechSynth: SpeechSynthesis | null;
+  availableVoices: SpeechSynthesisVoice[];
+  selectedVoice: SpeechSynthesisVoice | null;
+  speechRate: number;
+  volume: number;
+  autoReadEnabled: boolean;
+  autoReadSpeed: number;
+  autoReadTimer: number | null;
+  savedRecords: ReadingRecord[];
+  chapters: ChapterInfo[];
+  showChapterList: boolean;
+  enablePagination: boolean;
+  linesPerPage: number;
+  currentPage: number;
+}
+
+const state = ref<NovelReaderState>({
+  fileName: "",
+  lines: [],
+  fileContent: "",
+  currentLineIndex: 0,
+  fontSize: 18,
+  isReading: false,
+  showSettings: false,
+  isSpeaking: false,
+  speechSynth: null,
+  availableVoices: [],
+  selectedVoice: null,
+  speechRate: 1.0,
+  volume: 1.0,
+  autoReadEnabled: false,
+  autoReadSpeed: 3000,
+  autoReadTimer: null,
+  savedRecords: [],
+  chapters: [],
+  showChapterList: false,
+  enablePagination: true,
+  linesPerPage: 10,
+  currentPage: 0,
+});
+
+const fileInputRef = ref<HTMLInputElement | null>(null);
+const contentContainerRef = ref<HTMLDivElement | null>(null);
+
+const formatTime = (timestamp: number) => {
+  const now = Date.now();
+  const diff = now - timestamp;
+
+  const minutes = Math.floor(diff / 60000);
+  const hours = Math.floor(diff / 3600000);
+  const days = Math.floor(diff / 86600000);
+
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes}分钟前`;
+  if (hours < 24) return `${hours}小时前`;
+  if (days < 7) return `${days}天前`;
+
+  const date = new Date(timestamp);
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+};
+
+const loadReadingRecords = () => {
+  try {
+    const records = localStorage.getItem("novel-reading-records");
+    if (records) {
+      state.value.savedRecords = JSON.parse(records);
+      console.log(`已加载 ${state.value.savedRecords.length} 条阅读记录`);
+    }
+  } catch (error) {
+    console.error("加载阅读记录失败:", error);
+  }
+};
+
+const saveReadingRecord = () => {
+  if (!state.value.fileName || !state.value.fileContent) return;
+
+  const record: ReadingRecord = {
+    fileName: state.value.fileName,
+    content: state.value.fileContent,
+    currentLineIndex: state.value.currentLineIndex,
+    fontSize: state.value.fontSize,
+    timestamp: Date.now(),
+  };
+
+  const existingIndex = state.value.savedRecords.findIndex(
+    (r) => r.fileName === record.fileName
+  );
+  if (existingIndex >= 0) {
+    state.value.savedRecords[existingIndex] = record;
+    console.log(`更新阅读记录：${record.fileName}`);
+  } else {
+    if (state.value.savedRecords.length >= 10) {
+      state.value.savedRecords.shift();
+    }
+    state.value.savedRecords.push(record);
+    console.log(`新增阅读记录：${record.fileName}`);
+  }
+
+  try {
+    localStorage.setItem(
+      "novel-reading-records",
+      JSON.stringify(state.value.savedRecords)
+    );
+  } catch (error) {
+    console.error("保存阅读记录失败:", error);
+  }
+};
+
+const loadReadingRecord = (record: ReadingRecord) => {
+  state.value.fileName = record.fileName;
+  if (!record.content) return; // 安全检查
+  
+  state.value.fileContent = record.content!;
+  state.value.lines = record.content!.split("\n").filter((line) => line.trim());
+  state.value.currentLineIndex = record.currentLineIndex;
+  state.value.fontSize = record.fontSize || 18; // 默认值
+  state.value.isReading = true;
+
+  state.value.chapters = parseChapters(record.content!);
+
+  console.log(
+    `已恢复阅读记录：${record.fileName} - 第 ${record.currentLineIndex + 1} 行`
+  );
+  console.log(`解析到 ${state.value.chapters.length} 个章节`);
+};
+
+const deleteReadingRecord = (fileName: string) => {
+  const index = state.value.savedRecords.findIndex(
+    (r) => r.fileName === fileName
+  );
+  if (index >= 0) {
+    state.value.savedRecords.splice(index, 1);
+    try {
+      localStorage.setItem(
+        "novel-reading-records",
+        JSON.stringify(state.value.savedRecords)
+      );
+      console.log(`已删除阅读记录：${fileName}`);
+    } catch (error) {
+      console.error("删除阅读记录失败:", error);
+    }
+  }
+};
+
+const clearAllRecords = () => {
+  state.value.savedRecords = [];
+  try {
+    localStorage.removeItem("novel-reading-records");
+    console.log("已清除所有阅读记录");
+  } catch (error) {
+    console.error("清除记录失败:", error);
+  }
+};
+
+const parseChapters = (content: string) => {
+  const lines = content.split("\n").filter((line) => line.trim());
+  const chapters: ChapterInfo[] = [];
+
+  const chapterPatterns = [
+    /^第\s*[零一二三四五六七八九十百千万 0-9]+\s*章\s*\S?.*/,
+    /^第\s*[零一二三四五六七八九十百千万 0-9]+\s*节\s*\S?.*/,
+    /^第\s*[零一二三四五六七八九十百千万 0-9]+\s*卷\s*\S?.*/,
+    /^第\s*[零一二三四五六七八九十百千万 0-9]+\s*部\s*\S?.*/,
+    /^第\s*[零一二三四五六七八九十百千万 0-9]+\s*集\s*\S?.*/,
+    /^第\s*[零一二三四五六七八九十百千万 0-9]+\s*回\s*\S?.*/,
+    /^Chapter\s+\d+.*$/i,
+    /^\d+\.\s+\S.*/,
+    /^【[^】]+】/,
+    /^\[[^\]]+\]/,
+  ];
+
+  lines.forEach((line, index) => {
+    const trimmedLine = line.trim();
+
+    for (const pattern of chapterPatterns) {
+      const match = trimmedLine.match(pattern);
+      if (match) {
+        const title = match[0];
+        chapters.push({
+          title: title,
+          lineIndex: index,
+          lineNumber: index + 1,
+        });
+        break;
+      }
+    }
+  });
+
+  console.log(`解析到 ${chapters.length} 个章节`);
+  return chapters;
+};
+
+const goToChapter = (chapter: ChapterInfo) => {
+  if (chapter.lineIndex >= 0 && chapter.lineIndex < state.value.lines.length) {
+    goToLine(chapter.lineIndex);
+    state.value.showChapterList = false;
+    console.log(`已跳转到章节：${chapter.title}`);
+  }
+};
+
+const initSpeechSynthesis = () => {
+  if ("speechSynthesis" in window) {
+    state.value.speechSynth = window.speechSynthesis;
+
+    const loadVoices = () => {
+      state.value.availableVoices = speechSynthesis.getVoices();
+      const zhVoice = state.value.availableVoices.find(
+        (voice) => voice.lang.includes("zh") || voice.lang.includes("CN")
+      );
+      if (zhVoice) {
+        state.value.selectedVoice = zhVoice;
+      }
+    };
+
+    loadVoices();
+
+    if (speechSynthesis.onvoiceschanged !== undefined) {
+      speechSynthesis.onvoiceschanged = loadVoices;
+    }
+  } else {
+    console.warn("浏览器不支持语音合成");
+  }
+};
+
+const speakCurrentLine = () => {
+  if (!state.value.speechSynth || !state.value.isSpeaking) return;
+
+  const currentLine = state.value.lines[state.value.currentLineIndex];
+  if (!currentLine) return;
+
+  state.value.speechSynth.cancel();
+
+  setTimeout(() => {
+    if (!state.value.isSpeaking) return;
+
+    const utterance = new SpeechSynthesisUtterance(currentLine);
+
+    if (state.value.selectedVoice) {
+      utterance.voice = state.value.selectedVoice;
+    }
+
+    utterance.rate = state.value.speechRate;
+    utterance.volume = state.value.volume;
+
+    utterance.onend = () => {
+      console.log(`第 ${state.value.currentLineIndex + 1} 行朗读完成`);
+
+      if (
+        !state.value.isSpeaking ||
+        state.value.currentLineIndex >= state.value.lines.length - 1
+      ) {
+        if (state.value.currentLineIndex >= state.value.lines.length - 1) {
+          state.value.isSpeaking = false;
+          if (state.value.autoReadEnabled) {
+            stopAutoRead();
+          }
+          console.log("已读到最后一页最后一行");
+        }
+        return;
+      }
+
+      if (!state.value.isSpeaking) return;
+
+      const nextPageStartIndex =
+        (state.value.currentPage + 1) * state.value.linesPerPage;
+      const isAtPageEnd =
+        state.value.currentLineIndex >= nextPageStartIndex - 1;
+
+      if (
+        state.value.enablePagination &&
+        isAtPageEnd &&
+        nextPageStartIndex < state.value.lines.length
+      ) {
+        state.value.currentPage++;
+        state.value.currentLineIndex = nextPageStartIndex;
+        saveReadingRecord();
+        console.log(
+          `自动翻到第 ${state.value.currentPage + 1} 页，从第 ${
+            state.value.currentLineIndex + 1
+          } 行开始`
+        );
+      } else {
+        state.value.currentLineIndex++;
+        saveReadingRecord();
+        console.log(`已跳转到第 ${state.value.currentLineIndex + 1} 行`);
+      }
+
+      speakCurrentLine();
+    };
+
+    utterance.onerror = (event) => {
+      console.warn("语音合成错误:", event.error);
+
+      if (event.error !== "interrupted" && event.error !== "canceled") {
+        console.warn("尝试重新初始化语音合成...");
+        initSpeechSynthesis();
+
+        setTimeout(() => {
+          if (state.value.isSpeaking) {
+            speakCurrentLine();
+          }
+        }, 1000);
+      }
+    };
+
+    try {
+      state.value.speechSynth?.speak(utterance);
+      console.log(`开始朗读第 ${state.value.currentLineIndex + 1} 行`);
+    } catch (error) {
+      console.error("启动语音失败:", error);
+      initSpeechSynthesis();
+    }
+  }, 100);
+};
+
+const toggleSpeaking = () => {
+  if (!state.value.speechSynth) {
+    alert("您的浏览器不支持语音合成功能");
+    return;
+  }
+
+  state.value.isSpeaking = !state.value.isSpeaking;
+
+  if (state.value.isSpeaking) {
+    speakCurrentLine();
+  } else {
+    state.value.speechSynth.cancel();
+    if (state.value.autoReadEnabled) {
+      stopAutoRead();
+      setTimeout(() => startAutoRead(), 50);
+    }
+  }
+};
+
+const stopSpeaking = () => {
+  if (state.value.speechSynth) {
+    state.value.speechSynth.cancel();
+    state.value.isSpeaking = false;
+  }
+};
+
+const changeVoice = (voiceIndex: number) => {
+  if (voiceIndex >= 0 && voiceIndex < state.value.availableVoices.length) {
+    state.value.selectedVoice = state.value.availableVoices[voiceIndex] || null;
+    if (state.value.isSpeaking) {
+      stopSpeaking();
+      setTimeout(() => speakCurrentLine(), 100);
+    }
+  }
+};
+
+const progress = computed(() => {
+  if (state.value.lines.length === 0) return 0;
+  return Math.round(
+    ((state.value.currentLineIndex + 1) / state.value.lines.length) * 100
+  );
+});
+
+const currentReadingPage = computed(() => {
+  if (!state.value.enablePagination) return 0;
+  return Math.floor(state.value.currentLineIndex / state.value.linesPerPage);
+});
+
+const isOnReadingPage = computed(() => {
+  if (!state.value.enablePagination) return true;
+  return state.value.currentPage === currentReadingPage.value;
+});
+
+const handleFileUpload = (event: Event) => {
+  const target = event.target as HTMLInputElement;
+  const file = target.files?.[0];
+
+  if (!file) return;
+
+  state.value.fileName = file.name;
+
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    const content = e.target?.result as string;
+
+    const existingRecord = state.value.savedRecords.find(
+      (r) => r.fileName === file.name
+    );
+
+    if (existingRecord) {
+      loadReadingRecord(existingRecord);
+      console.log(`已恢复《${file.name}》的阅读进度`);
+    } else {
+      state.value.fileContent = content;
+      state.value.lines = content.split("\n").filter((line) => line.trim());
+      state.value.currentLineIndex = 0;
+      state.value.isReading = true;
+
+      state.value.chapters = parseChapters(content);
+      console.log(`解析到 ${state.value.chapters.length} 个章节`);
+
+      saveReadingRecord();
+    }
+
+    stopSpeaking();
+  };
+  reader.readAsText(file, "UTF-8");
+
+  target.value = "";
+};
+
+const previousPage = () => {
+  if (!state.value.enablePagination) return;
+
+  if (state.value.currentPage > 0) {
+    state.value.currentPage--;
+    // 翻页时不改变 currentLineIndex，保持朗读进度不变
+    saveReadingRecord();
+    // 不在这里调用 speakCurrentLine()，让朗读继续自然进行
+  }
+};
+
+const nextPage = () => {
+  if (!state.value.enablePagination) return;
+
+  const maxPage =
+    Math.ceil(state.value.lines.length / state.value.linesPerPage) - 1;
+  if (state.value.currentPage < maxPage) {
+    state.value.currentPage++;
+    // 翻页时不改变 currentLineIndex，保持朗读进度不变
+    saveReadingRecord();
+    // 不在这里调用 speakCurrentLine()，让朗读继续自然进行
+  }
+};
+
+const goToReadingPage = () => {
+  if (!state.value.enablePagination) return;
+  
+  const readingPage = currentReadingPage.value;
+  
+  if (state.value.currentPage !== readingPage) {
+    state.value.currentPage = readingPage;
+  }
+};
+
+const previousLine = () => {
+  if (state.value.currentLineIndex > 0) {
+    state.value.currentLineIndex--;
+    saveReadingRecord();
+
+    if (state.value.isSpeaking) {
+      if (state.value.speechSynth) {
+        state.value.speechSynth.cancel();
+      }
+      speakCurrentLine();
+    }
+  }
+};
+
+const nextLine = () => {
+  if (state.value.isSpeaking) return;
+
+  if (state.value.currentLineIndex < state.value.lines.length - 1) {
+    state.value.currentLineIndex++;
+    saveReadingRecord();
+  }
+};
+
+const goToLine = (index: number) => {
+  if (index >= 0 && index < state.value.lines.length) {
+    const wasSpeaking = state.value.isSpeaking;
+    
+    // 单击跳转朗读位置（同时也是高亮位置）
+    state.value.currentLineIndex = index;
+    saveReadingRecord();
+    
+    if (state.value.enablePagination) {
+      state.value.currentPage = Math.floor(index / state.value.linesPerPage);
+    }
+    
+    if (wasSpeaking) {
+      if (state.value.speechSynth) {
+        state.value.speechSynth.cancel();
+      }
+      speakCurrentLine();
+    }
+  }
+};
+
+const handleLineDoubleClick = (index: number) => {
+  if (index >= 0 && index < state.value.lines.length) {
+    if (state.value.speechSynth) {
+      state.value.speechSynth.cancel();
+    }
+    
+    // 双击更新朗读位置（同时也是高亮位置）
+    state.value.currentLineIndex = index;
+    saveReadingRecord();
+    
+    if (state.value.enablePagination) {
+      state.value.currentPage = Math.floor(index / state.value.linesPerPage);
+    }
+    
+    state.value.isSpeaking = true;
+    state.value.autoReadEnabled = true;
+    
+    speakCurrentLine();
+  }
+};
+
+const adjustLinesPerPage = (delta: number) => {
+  const newValue = state.value.linesPerPage + delta;
+  const oldValue = state.value.linesPerPage;
+  state.value.linesPerPage = Math.max(10, Math.min(50, newValue));
+  
+  // 如果行数发生变化，需要重新计算当前页码，保持阅读连续性
+  if (oldValue !== state.value.linesPerPage && state.value.enablePagination) {
+    // 计算当前朗读行在新设置下应该在哪一页
+    const newPage = Math.floor(state.value.currentLineIndex / state.value.linesPerPage);
+    state.value.currentPage = newPage;
+    saveReadingRecord();
+  }
+};
+
+const handleProgressChange = (event: Event) => {
+  const target = event.target as HTMLInputElement;
+  const newIndex = parseInt(target.value);
+  
+  if (newIndex >= 0 && newIndex < state.value.lines.length) {
+    const wasSpeaking = state.value.isSpeaking;
+    
+    state.value.currentLineIndex = newIndex;
+    saveReadingRecord();
+    
+    if (state.value.enablePagination) {
+      state.value.currentPage = Math.floor(newIndex / state.value.linesPerPage);
+    }
+    
+    if (wasSpeaking) {
+      if (state.value.speechSynth) {
+        state.value.speechSynth.cancel();
+      }
+      speakCurrentLine();
+    }
+  }
+};
+
+const toggleReading = () => {
+  if (state.value.isReading) {
+    state.value.isReading = false;
+    stopSpeaking();
+    stopAutoRead();
+  } else {
+    state.value.isReading = true;
+  }
+};
+
+const increaseFontSize = () => {
+  state.value.fontSize = Math.min(state.value.fontSize + 2, 36);
+};
+
+const decreaseFontSize = () => {
+  state.value.fontSize = Math.max(state.value.fontSize - 2, 12);
+};
+
+const totalPages = computed(() => {
+  if (!state.value.enablePagination) return 1;
+  return Math.ceil(state.value.lines.length / state.value.linesPerPage);
+});
+
+const togglePagination = () => {
+  state.value.enablePagination = !state.value.enablePagination;
+  if (state.value.enablePagination) {
+    state.value.currentPage = Math.floor(
+      state.value.currentLineIndex / state.value.linesPerPage
+    );
+  }
+  console.log(`分页模式已${state.value.enablePagination ? "开启" : "关闭"}`);
+};
+
+const startAutoRead = () => {
+  if (state.value.autoReadEnabled || !state.value.isReading) return;
+
+  state.value.autoReadEnabled = true;
+
+  if (state.value.isSpeaking) {
+    return;
+  }
+
+  autoReadNextLine();
+  state.value.autoReadTimer = window.setInterval(() => {
+    autoReadNextLine();
+  }, state.value.autoReadSpeed);
+};
+
+const stopAutoRead = () => {
+  if (!state.value.autoReadEnabled) return;
+
+  state.value.autoReadEnabled = false;
+
+  if (state.value.autoReadTimer !== null) {
+    clearInterval(state.value.autoReadTimer);
+    state.value.autoReadTimer = null;
+  }
+};
+
+const toggleAutoRead = () => {
+  if (state.value.autoReadEnabled) {
+    stopAutoRead();
+  } else {
+    startAutoRead();
+  }
+};
+
+const autoReadNextLine = () => {
+  if (!state.value.isReading) {
+    stopAutoRead();
+    return;
+  }
+
+  if (state.value.currentLineIndex >= state.value.lines.length - 1) {
+    stopAutoRead();
+    return;
+  }
+
+  nextLine();
+};
+
+const setAutoReadSpeed = (speed: number) => {
+  state.value.autoReadSpeed = speed;
+
+  if (state.value.autoReadEnabled) {
+    stopAutoRead();
+    setTimeout(() => startAutoRead(), 50);
+  }
+};
+
+const setSpeedPreset = (preset: "slow" | "medium" | "fast") => {
+  switch (preset) {
+    case "slow":
+      setAutoReadSpeed(5000);
+      break;
+    case "medium":
+      setAutoReadSpeed(3000);
+      break;
+    case "fast":
+      setAutoReadSpeed(1500);
+      break;
+  }
+};
+
+const handleKeyPress = (event: KeyboardEvent) => {
+  if (!state.value.isReading) return;
+
+  switch (event.key) {
+    case "ArrowDown":
+    case " ":
+      event.preventDefault();
+      if (state.value.enablePagination) {
+        nextPage();
+      } else {
+        nextLine();
+      }
+      break;
+    case "ArrowUp":
+      event.preventDefault();
+      if (state.value.enablePagination) {
+        previousPage();
+      } else {
+        previousLine();
+      }
+      break;
+    case "ArrowRight":
+      event.preventDefault();
+      if (state.value.enablePagination) {
+        nextPage();
+      }
+      break;
+    case "ArrowLeft":
+      event.preventDefault();
+      if (state.value.enablePagination) {
+        previousPage();
+      }
+      break;
+    case "l":
+    case "L":
+      event.preventDefault();
+      toggleSpeaking();
+      break;
+    case "a":
+    case "A":
+      event.preventDefault();
+      toggleAutoRead();
+      break;
+  }
+};
+
+onMounted(() => {
+  window.addEventListener("keydown", handleKeyPress);
+  initSpeechSynthesis();
+  loadReadingRecords();
+});
+
+onUnmounted(() => {
+  window.removeEventListener("keydown", handleKeyPress);
+  stopSpeaking();
+  stopAutoRead();
+});
+</script>
+
+<template>
+  <div class="novel-reader">
+    <!-- 头部 -->
+    <header class="reader-header">
+      <div class="header-title-group">
+        <h1 class="reader-title">{{ state.fileName || '📖 小说阅读器' }}</h1>
+        <span v-if="state.isReading" class="progress-badge">{{ progress }}%</span>
+      </div>
+      <div class="header-actions">
+        <button 
+          v-if="state.isReading" 
+          @click="state.showChapterList = true"
+          class="chapter-btn"
+          :title="`📑 章节目录 (${state.chapters.length > 0 ? state.chapters.length + '章' : '未检测到章节'})`"
+          :disabled="state.chapters.length === 0"
+        >
+          📑 {{ state.chapters.length > 0 ? `(${state.chapters.length})` : '' }}
+        </button>
+        
+        <button 
+          v-if="state.isReading" 
+          @click="toggleAutoRead"
+          :class="['auto-read-btn', { active: state.autoReadEnabled }]"
+          :title="state.autoReadEnabled ? '停止自动阅读' : '开始自动阅读'"
+        >
+          {{ state.autoReadEnabled ? '⏸️' : '▶️' }}
+        </button>
+        
+        <button 
+          v-if="state.isReading" 
+          @click="toggleSpeaking"
+          :class="['voice-btn', { speaking: state.isSpeaking }]"
+          :title="state.isSpeaking ? '停止朗读' : '开始朗读'"
+        >
+          {{ state.isSpeaking ? '🔊' : '🔇' }}
+        </button>
+        
+        <button 
+          v-if="state.isReading" 
+          @click="state.showSettings = !state.showSettings"
+          class="settings-btn"
+          :title="'⚙️ 设置'"
+        >
+          ⚙️
+        </button>
+      </div>
+    </header>
+
+    <!-- 使用子组件 -->
+    <ChapterModal
+      :show-chapter-list="state.showChapterList"
+      :chapters="state.chapters"
+      :current-line-index="state.currentLineIndex"
+      @update:show-chapter-list="state.showChapterList = $event"
+      @go-to-chapter="goToChapter"
+    />
+
+    <SettingsModal
+      :show-settings="state.showSettings"
+      :font-size="state.fontSize"
+      :enable-pagination="state.enablePagination"
+      :lines-per-page="state.linesPerPage"
+      :available-voices="state.availableVoices"
+      :selected-voice="state.selectedVoice"
+      :is-speaking="state.isSpeaking"
+      :auto-read-enabled="state.autoReadEnabled"
+      :speech-rate="state.speechRate"
+      :auto-read-speed="state.autoReadSpeed"
+      :volume="state.volume"
+      @update:show-settings="state.showSettings = $event"
+      @increase-font-size="increaseFontSize"
+      @decrease-font-size="decreaseFontSize"
+      @toggle-pagination="togglePagination"
+      @adjust-lines-per-page="adjustLinesPerPage"
+      @change-voice="changeVoice"
+      @toggle-speaking="toggleSpeaking"
+      @toggle-auto-read="toggleAutoRead"
+      @set-speed-preset="setSpeedPreset"
+      @update:speech-rate="state.speechRate = $event"
+      @update:auto-read-speed="setAutoReadSpeed($event)"
+      @update:volume="state.volume = $event"
+    />
+
+    <!-- 主要内容区 -->
+    <main class="reader-content">
+      <UploadSection
+        v-if="!state.isReading"
+        :saved-records="state.savedRecords"
+        @file-upload="handleFileUpload"
+        @load-record="loadReadingRecord"
+        @delete-record="deleteReadingRecord"
+        @clear-all="clearAllRecords"
+      />
+
+      <div v-else class="reading-section">
+        <TextContent
+          ref="contentContainerRef"
+          :enable-pagination="state.enablePagination"
+          :current-page="state.currentPage"
+          :lines-per-page="state.linesPerPage"
+          :lines="state.lines"
+          :current-line-index="state.currentLineIndex"
+          :font-size="state.fontSize"
+          @line-click="goToLine"
+          @line-dblclick="handleLineDoubleClick"
+        />
+
+        <ProgressBar
+          :current-line-index="state.currentLineIndex"
+          :total-lines="state.lines.length"
+          @progress-change="handleProgressChange"
+        />
+
+        <ControlButtons
+          :enable-pagination="state.enablePagination"
+          :current-page="state.currentPage"
+          :total-pages="totalPages"
+          :lines-per-page="state.linesPerPage"
+          :is-on-reading-page="isOnReadingPage"
+          :is-speaking="state.isSpeaking"
+          :current-reading-page="currentReadingPage"
+          :is-reading="state.isReading"
+          :current-line-index="state.currentLineIndex"
+          :total-lines="state.lines.length"
+          @previous-page="previousPage"
+          @next-page="nextPage"
+          @go-to-reading-page="goToReadingPage"
+          @previous-line="previousLine"
+          @next-line="nextLine"
+          @toggle-reading="toggleReading"
+        />
+
+        <div class="keyboard-hint-compact">
+          💡 ← → 翻页 · L 朗读 · A 自动阅读
+        </div>
+      </div>
+    </main>
+  </div>
+</template>
+
+<style scoped>
+.novel-reader {
+  width: 95%;
+  max-width: 100%;
+  margin: 0 auto;
+  min-height: 100vh;
+  background-color: #fff;
+  box-shadow: 0 0 20px rgba(0, 0, 0, 0.1);
+}
+
+.reader-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.5rem 1.5rem;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+  height: 45px;
+}
+
+.header-title-group {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.reader-title {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 70%;
+}
+
+.progress-badge {
+  background: rgba(255, 255, 255, 0.25);
+  padding: 0.2rem 0.5rem;
+  border-radius: 12px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.header-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.settings-btn {
+  background: none;
+  border: none;
+  font-size: 1.5rem;
+  cursor: pointer;
+  padding: 0.5rem;
+  border-radius: 50%;
+  transition: background-color 0.3s;
+}
+
+.settings-btn:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.settings-btn, .chapter-btn, .auto-read-btn, .voice-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0.5rem;
+  border-radius: 50%;
+  transition: all 0.3s;
+}
+
+.settings-btn:hover, .chapter-btn:hover:not(:disabled), 
+.auto-read-btn:hover, .voice-btn:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.chapter-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.auto-read-btn.active, .voice-btn.speaking {
+  animation: pulse 1s infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.1); }
+}
+
+.fade-enter-active, .fade-leave-active {
+  transition: opacity 0.3s ease;
+}
+
+.fade-enter-from, .fade-leave-to {
+  opacity: 0;
+}
+
+@media (max-width: 600px) {
+  .reader-title {
+    font-size: 1.2rem;
+  }
+}
+</style>
