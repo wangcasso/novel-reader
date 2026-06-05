@@ -398,7 +398,138 @@ const isOnReadingPage = computed(() => {
   return state.value.currentPage === currentReadingPage.value;
 });
 
-const handleFileUpload = (event: Event) => {
+const detectEncoding = (buffer: ArrayBuffer): string => {
+  const bytes = new Uint8Array(buffer);
+  
+  if (bytes.length >= 2) {
+    if (bytes[0] === 0xFF && bytes[1] === 0xFE) return "UTF-16LE";
+    if (bytes[0] === 0xFE && bytes[1] === 0xFF) return "UTF-16BE";
+    if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) return "UTF-8";
+  }
+  
+  const scores: { GBK: number; GB2312: number; 'UTF-8': number; GB18030: number } = {
+    GBK: 0,
+    GB2312: 0,
+    'UTF-8': 0,
+    GB18030: 0
+  };
+  
+  let totalChars = 0;
+  
+  for (let i = 0; i < bytes.length; i++) {
+    const currentByte = bytes[i]!;
+    if (currentByte < 0x80) {
+      scores['UTF-8'] += 1;
+      scores.GBK += 1;
+      scores.GB2312 += 1;
+      scores.GB18030 += 1;
+      totalChars++;
+    } else if (i + 1 < bytes.length) {
+      const high = bytes[i]!;
+      const low = bytes[i + 1]!;
+      
+      if ((high >= 0x81 && high <= 0xFE) && (low >= 0x40 && low <= 0xFE && low !== 0x7F)) {
+        scores.GBK += 2;
+        scores.GB18030 += 2;
+        
+        if ((high >= 0xA1 && high <= 0xF7) && (low >= 0xA1 && low <= 0xFE)) {
+          scores.GB2312 += 2;
+        }
+      } else if ((high >= 0x81 && high <= 0xFE) && (low >= 0x00 && low <= 0x3F)) {
+        scores.GB18030 += 2;
+      }
+      
+      totalChars += 2;
+      i++;
+    } else {
+      scores['UTF-8'] += 0.5;
+      totalChars++;
+    }
+  }
+  
+  if (totalChars > 0) {
+    scores.GBK /= totalChars;
+    scores.GB2312 /= totalChars;
+    scores['UTF-8'] /= totalChars;
+    scores.GB18030 /= totalChars;
+  }
+  
+  if (scores.GB18030 > 0.6 || scores.GBK > 0.6) {
+    if (scores.GB18030 >= scores.GBK) {
+      return 'GB18030';
+    }
+    return 'GBK';
+  }
+  
+  if (scores['UTF-8'] > 0.9) {
+    return 'UTF-8';
+  }
+  
+  const hasInvalidUtf8 = hasInvalidUtf8Sequence(bytes);
+  if (hasInvalidUtf8) {
+    return 'GB18030';
+  }
+  
+  return 'UTF-8';
+};
+
+const hasInvalidUtf8Sequence = (bytes: Uint8Array): boolean => {
+  let i = 0;
+  while (i < bytes.length) {
+    const byte = bytes[i]!;
+    if (byte < 0x80) {
+      i++;
+    } else if ((byte & 0xE0) === 0xC0) {
+      if (i + 1 >= bytes.length || (bytes[i + 1]! & 0xC0) !== 0x80) return true;
+      i += 2;
+    } else if ((byte & 0xF0) === 0xE0) {
+      if (i + 2 >= bytes.length || (bytes[i + 1]! & 0xC0) !== 0x80 || (bytes[i + 2]! & 0xC0) !== 0x80) return true;
+      i += 3;
+    } else if ((byte & 0xF8) === 0xF0) {
+      if (i + 3 >= bytes.length || (bytes[i + 1]! & 0xC0) !== 0x80 || (bytes[i + 2]! & 0xC0) !== 0x80 || (bytes[i + 3]! & 0xC0) !== 0x80) return true;
+      i += 4;
+    } else {
+      return true;
+    }
+  }
+  return false;
+};
+
+const decodeWithMultipleEncodings = (buffer: ArrayBuffer): string => {
+  const encodings = ['GB18030', 'GBK', 'GB2312', 'UTF-8', 'Big5', 'EUC-JP', 'Shift_JIS'];
+  
+  const detected = detectEncoding(buffer);
+  encodings.unshift(detected);
+  
+  const uniqueEncodings = [...new Set(encodings)];
+  
+  for (const enc of uniqueEncodings) {
+    try {
+      const decoder = new TextDecoder(enc, { fatal: true });
+      const content = decoder.decode(buffer);
+      if (!containsInvalidUnicode(content)) {
+        return content;
+      }
+    } catch {
+      continue;
+    }
+  }
+  
+  const fallbackDecoder = new TextDecoder('GB18030');
+  return fallbackDecoder.decode(buffer);
+};
+
+const containsInvalidUnicode = (text: string): boolean => {
+  for (const char of text) {
+    const code = char.charCodeAt(0);
+    if (code === 0xFFFD || (code >= 0xD800 && code <= 0xDFFF)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const handleFileUpload = (event: Event, userEncoding: string = 'auto') => {
   const target = event.target as HTMLInputElement;
   const file = target.files?.[0];
 
@@ -408,7 +539,20 @@ const handleFileUpload = (event: Event) => {
 
   const reader = new FileReader();
   reader.onload = (e) => {
-    const content = e.target?.result as string;
+    const buffer = e.target?.result as ArrayBuffer;
+    let content: string;
+
+    if (userEncoding === 'auto') {
+      content = decodeWithMultipleEncodings(buffer);
+    } else {
+      try {
+        const decoder = new TextDecoder(userEncoding, { fatal: true });
+        content = decoder.decode(buffer);
+      } catch {
+        const decoder = new TextDecoder('GB18030');
+        content = decoder.decode(buffer);
+      }
+    }
 
     const existingRecord = state.value.savedRecords.find(
       (r) => r.fileName === file.name
@@ -431,7 +575,7 @@ const handleFileUpload = (event: Event) => {
 
     stopSpeaking();
   };
-  reader.readAsText(file, "UTF-8");
+  reader.readAsArrayBuffer(file);
 
   target.value = "";
 };
@@ -823,7 +967,7 @@ onUnmounted(() => {
       <UploadSection
         v-if="!state.isReading"
         :saved-records="state.savedRecords"
-        @file-upload="handleFileUpload"
+        @file-upload="(event, encoding) => handleFileUpload(event, encoding)"
         @load-record="loadReadingRecord"
         @delete-record="deleteReadingRecord"
         @clear-all="clearAllRecords"

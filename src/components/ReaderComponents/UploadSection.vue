@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ref } from 'vue';
+
 interface ReadingRecord {
   fileName: string;
   currentLineIndex: number;
@@ -12,11 +14,33 @@ interface Props {
 const props = defineProps<Props>();
 
 const emit = defineEmits<{
-  (e: 'file-upload', event: Event): void;
+  (e: 'file-upload', event: Event, encoding: string): void;
   (e: 'load-record', record: ReadingRecord): void;
   (e: 'delete-record', fileName: string): void;
   (e: 'clear-all'): void;
 }>();
+
+const fileInputRef = ref<HTMLInputElement | null>(null);
+
+const selectedEncoding = ref<string>('auto');
+
+const encodingOptions = [
+  { value: 'auto', label: '🔍 自动检测' },
+  { value: 'UTF-8', label: 'UTF-8' },
+  { value: 'GBK', label: 'GBK' },
+  { value: 'GB18030', label: 'GB18030' },
+  { value: 'GB2312', label: 'GB2312' },
+  { value: 'Big5', label: 'Big5 (繁体)' },
+  { value: 'Shift_JIS', label: 'Shift_JIS (日文)' },
+];
+
+const triggerFileInput = () => {
+  fileInputRef.value?.click();
+};
+
+const handleFileChange = (event: Event) => {
+  emit('file-upload', event, selectedEncoding.value);
+};
 
 const formatTime = (timestamp: number) => {
   const now = Date.now();
@@ -72,13 +96,23 @@ const formatTime = (timestamp: number) => {
         </button>
       </div>
 
+      <div class="encoding-selector">
+        <label class="encoding-label">文件编码：</label>
+        <select v-model="selectedEncoding" class="encoding-select">
+          <option v-for="option in encodingOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+      </div>
+      
       <input
+        ref="fileInputRef"
         type="file"
         accept=".txt"
-        @change="$emit('file-upload', $event)"
+        @change="handleFileChange"
         class="file-input"
       />
-      <button @click="$emit('file-upload', $event as any)" class="upload-btn">
+      <button @click="triggerFileInput" class="upload-btn">
         选择文件
       </button>
     </div>
@@ -219,6 +253,36 @@ const formatTime = (timestamp: number) => {
 .clear-all-btn:hover {
   background: #ffebee;
   border-color: #ef5350;
+}
+
+.encoding-selector {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
+.encoding-label {
+  font-size: 0.95rem;
+  color: #666;
+  font-weight: 500;
+}
+
+.encoding-select {
+  padding: 0.5rem 1rem;
+  border: 2px solid #e0e0e0;
+  border-radius: 8px;
+  font-size: 0.95rem;
+  background: white;
+  cursor: pointer;
+  min-width: 160px;
+  transition: all 0.3s;
+}
+
+.encoding-select:focus {
+  outline: none;
+  border-color: #667eea;
 }
 
 .file-input {

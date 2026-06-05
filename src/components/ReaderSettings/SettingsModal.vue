@@ -25,6 +25,9 @@ const emit = defineEmits<{
   (e: 'toggle-speaking'): void;
   (e: 'toggle-auto-read'): void;
   (e: 'set-speed-preset', preset: 'slow' | 'medium' | 'fast'): void;
+  (e: 'update:speechRate', value: number): void;
+  (e: 'update:autoReadSpeed', value: number): void;
+  (e: 'update:volume', value: number): void;
 }>();
 
 const handleClose = () => {
