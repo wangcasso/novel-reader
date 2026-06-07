@@ -2474,7 +2474,7 @@ onUnmounted(() => {
 
 .keyboard-hint-compact {
   text-align: center;
-  color: #bbb;
+  color: #000;
   font-size: 0.75rem;
   padding: 0.2rem;
   position: fixed;

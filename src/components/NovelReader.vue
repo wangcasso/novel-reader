@@ -73,6 +73,7 @@ const state = ref<NovelReaderState>({
 
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const contentContainerRef = ref<HTMLDivElement | null>(null);
+const textContentRef = ref<InstanceType<typeof import("./ReaderComponents/TextContent.vue").default> | null>(null);
 
 const formatTime = (timestamp: number) => {
   const now = Date.now();
@@ -594,8 +595,7 @@ const previousPage = () => {
 const nextPage = () => {
   if (!state.value.enablePagination) return;
 
-  const maxPage =
-    Math.ceil(state.value.lines.length / state.value.linesPerPage) - 1;
+  const maxPage = totalPages.value - 1;
   if (state.value.currentPage < maxPage) {
     state.value.currentPage++;
     // 翻页时不改变 currentLineIndex，保持朗读进度不变
@@ -736,6 +736,9 @@ const decreaseFontSize = () => {
 
 const totalPages = computed(() => {
   if (!state.value.enablePagination) return 1;
+  if (textContentRef.value) {
+    return textContentRef.value.totalPages;
+  }
   return Math.ceil(state.value.lines.length / state.value.linesPerPage);
 });
 
@@ -975,7 +978,7 @@ onUnmounted(() => {
 
       <div v-else class="reading-section">
         <TextContent
-          ref="contentContainerRef"
+          ref="textContentRef"
           :enable-pagination="state.enablePagination"
           :current-page="state.currentPage"
           :lines-per-page="state.linesPerPage"
@@ -1125,5 +1128,11 @@ onUnmounted(() => {
   .reader-title {
     font-size: 1.2rem;
   }
+}
+
+.keyboard-hint-compact {
+  text-align: center;
+  color: #000;
+  
 }
 </style>
