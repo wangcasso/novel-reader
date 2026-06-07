@@ -104,6 +104,60 @@ const loadReadingRecords = () => {
   }
 };
 
+const loadReaderSettings = () => {
+  try {
+    const settings = localStorage.getItem("novel-reader-settings");
+    if (settings) {
+      const parsed = JSON.parse(settings);
+      if (parsed.fontSize !== undefined) state.value.fontSize = parsed.fontSize;
+      if (parsed.enablePagination !== undefined) state.value.enablePagination = parsed.enablePagination;
+      if (parsed.linesPerPage !== undefined) state.value.linesPerPage = parsed.linesPerPage;
+      if (parsed.speechRate !== undefined) state.value.speechRate = parsed.speechRate;
+      if (parsed.autoReadSpeed !== undefined) state.value.autoReadSpeed = parsed.autoReadSpeed;
+      if (parsed.volume !== undefined) state.value.volume = parsed.volume;
+      console.log("已加载保存的阅读设置");
+    }
+  } catch (error) {
+    console.error("加载阅读设置失败:", error);
+  }
+};
+
+interface ReaderSettings {
+  fontSize: number;
+  enablePagination: boolean;
+  linesPerPage: number;
+  speechRate: number;
+  autoReadSpeed: number;
+  volume: number;
+}
+
+const handleApplySettings = (settings: ReaderSettings) => {
+  state.value.fontSize = settings.fontSize;
+  state.value.enablePagination = settings.enablePagination;
+  state.value.linesPerPage = settings.linesPerPage;
+  state.value.speechRate = settings.speechRate;
+  state.value.autoReadSpeed = settings.autoReadSpeed;
+  state.value.volume = settings.volume;
+  
+  if (state.value.enablePagination && textContentRef.value) {
+    const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
+    if (lineToParagraphMapRef) {
+      const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
+      const displayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
+      if (displayLineIndex >= 0) {
+        state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+      }
+    }
+  }
+  
+  if (state.value.autoReadEnabled) {
+    stopAutoRead();
+    setTimeout(() => startAutoRead(), 50);
+  }
+  
+  console.log("设置已应用");
+};
+
 const saveReadingRecord = () => {
   if (!state.value.fileName || !state.value.fileContent) return;
 
@@ -136,6 +190,21 @@ const saveReadingRecord = () => {
     );
   } catch (error) {
     console.error("保存阅读记录失败:", error);
+    if (error instanceof DOMException && error.name === "QuotaExceededError") {
+      console.warn("localStorage 存储空间不足，尝试清理旧记录...");
+      if (state.value.savedRecords.length > 0) {
+        state.value.savedRecords.shift();
+        try {
+          localStorage.setItem(
+            "novel-reading-records",
+            JSON.stringify(state.value.savedRecords)
+          );
+          console.log("清理旧记录后保存成功");
+        } catch (e) {
+          console.error("清理后仍无法保存:", e);
+        }
+      }
+    }
   }
 };
 
@@ -294,18 +363,27 @@ const speakCurrentLine = () => {
 
       if (!state.value.isSpeaking) return;
 
-      const nextPageStartIndex =
-        (state.value.currentPage + 1) * state.value.linesPerPage;
-      const isAtPageEnd =
-        state.value.currentLineIndex >= nextPageStartIndex - 1;
+      let shouldGoToNextPage = false;
+      
+      if (state.value.enablePagination && textContentRef.value) {
+        const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
+        if (lineToParagraphMapRef) {
+          const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
+          const currentDisplayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
+          const nextPageStartIndex = (state.value.currentPage + 1) * state.value.linesPerPage;
+          
+          if (currentDisplayLineIndex >= 0 && currentDisplayLineIndex >= nextPageStartIndex - 1) {
+            const nextDisplayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex + 1);
+            if (nextDisplayLineIndex >= nextPageStartIndex) {
+              shouldGoToNextPage = true;
+            }
+          }
+        }
+      }
 
-      if (
-        state.value.enablePagination &&
-        isAtPageEnd &&
-        nextPageStartIndex < state.value.lines.length
-      ) {
+      if (shouldGoToNextPage) {
         state.value.currentPage++;
-        state.value.currentLineIndex = nextPageStartIndex;
+        state.value.currentLineIndex++;
         saveReadingRecord();
         console.log(
           `自动翻到第 ${state.value.currentPage + 1} 页，从第 ${
@@ -360,7 +438,6 @@ const toggleSpeaking = () => {
     state.value.speechSynth.cancel();
     if (state.value.autoReadEnabled) {
       stopAutoRead();
-      setTimeout(() => startAutoRead(), 50);
     }
   }
 };
@@ -391,7 +468,25 @@ const progress = computed(() => {
 
 const currentReadingPage = computed(() => {
   if (!state.value.enablePagination) return 0;
-  return Math.floor(state.value.currentLineIndex / state.value.linesPerPage);
+  
+  // 通过 lineToParagraphMap 找到当前段落对应的显示行索引
+  if (textContentRef.value) {
+    const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
+    if (lineToParagraphMapRef) {
+      const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
+      const displayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
+      if (displayLineIndex >= 0) {
+        return Math.floor(displayLineIndex / state.value.linesPerPage);
+      }
+    }
+  }
+  
+  // 回退到简单计算（基于段落数估算）
+  const totalPagesVal = textContentRef.value?.totalPages ?? 0;
+  const totalDisplayLines = totalPagesVal > 0 ? totalPagesVal * state.value.linesPerPage : state.value.lines.length;
+  const avgLinesPerParagraph = totalDisplayLines / state.value.lines.length;
+  const estimatedDisplayLine = state.value.currentLineIndex * avgLinesPerParagraph;
+  return Math.floor(estimatedDisplayLine / state.value.linesPerPage);
 });
 
 const isOnReadingPage = computed(() => {
@@ -641,12 +736,20 @@ const goToLine = (index: number) => {
   if (index >= 0 && index < state.value.lines.length) {
     const wasSpeaking = state.value.isSpeaking;
     
-    // 单击跳转朗读位置（同时也是高亮位置）
+    // 单击只设置高亮位置，不跳转页面
     state.value.currentLineIndex = index;
     saveReadingRecord();
     
-    if (state.value.enablePagination) {
-      state.value.currentPage = Math.floor(index / state.value.linesPerPage);
+    // 只有在朗读时才自动跳转到目标行所在页面
+    if (wasSpeaking && state.value.enablePagination && textContentRef.value) {
+      const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
+      if (lineToParagraphMapRef) {
+        const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
+        const displayLineIndex = lineToParagraphMap.indexOf(index);
+        if (displayLineIndex >= 0) {
+          state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+        }
+      }
     }
     
     if (wasSpeaking) {
@@ -668,8 +771,16 @@ const handleLineDoubleClick = (index: number) => {
     state.value.currentLineIndex = index;
     saveReadingRecord();
     
-    if (state.value.enablePagination) {
-      state.value.currentPage = Math.floor(index / state.value.linesPerPage);
+    // 查找该段落对应的显示行索引，然后计算页面
+    if (state.value.enablePagination && textContentRef.value) {
+      const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
+      if (lineToParagraphMapRef) {
+        const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
+        const displayLineIndex = lineToParagraphMap.indexOf(index);
+        if (displayLineIndex >= 0) {
+          state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+        }
+      }
     }
     
     state.value.isSpeaking = true;
@@ -685,10 +796,17 @@ const adjustLinesPerPage = (delta: number) => {
   state.value.linesPerPage = Math.max(10, Math.min(50, newValue));
   
   // 如果行数发生变化，需要重新计算当前页码，保持阅读连续性
-  if (oldValue !== state.value.linesPerPage && state.value.enablePagination) {
+  if (oldValue !== state.value.linesPerPage && state.value.enablePagination && textContentRef.value) {
     // 计算当前朗读行在新设置下应该在哪一页
-    const newPage = Math.floor(state.value.currentLineIndex / state.value.linesPerPage);
-    state.value.currentPage = newPage;
+    const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
+    if (lineToParagraphMapRef) {
+      const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
+      const displayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
+      if (displayLineIndex >= 0) {
+        const newPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+        state.value.currentPage = newPage;
+      }
+    }
     saveReadingRecord();
   }
 };
@@ -703,8 +821,15 @@ const handleProgressChange = (event: Event) => {
     state.value.currentLineIndex = newIndex;
     saveReadingRecord();
     
-    if (state.value.enablePagination) {
-      state.value.currentPage = Math.floor(newIndex / state.value.linesPerPage);
+    if (state.value.enablePagination && textContentRef.value) {
+      const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
+      if (lineToParagraphMapRef) {
+        const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
+        const displayLineIndex = lineToParagraphMap.indexOf(newIndex);
+        if (displayLineIndex >= 0) {
+          state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+        }
+      }
     }
     
     if (wasSpeaking) {
@@ -744,10 +869,15 @@ const totalPages = computed(() => {
 
 const togglePagination = () => {
   state.value.enablePagination = !state.value.enablePagination;
-  if (state.value.enablePagination) {
-    state.value.currentPage = Math.floor(
-      state.value.currentLineIndex / state.value.linesPerPage
-    );
+  if (state.value.enablePagination && textContentRef.value) {
+    const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
+    if (lineToParagraphMapRef) {
+      const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
+      const displayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
+      if (displayLineIndex >= 0) {
+        state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+      }
+    }
   }
   console.log(`分页模式已${state.value.enablePagination ? "开启" : "关闭"}`);
 };
@@ -763,7 +893,9 @@ const startAutoRead = () => {
 
   autoReadNextLine();
   state.value.autoReadTimer = window.setInterval(() => {
-    autoReadNextLine();
+    if (!state.value.isSpeaking) {
+      autoReadNextLine();
+    }
   }, state.value.autoReadSpeed);
 };
 
@@ -873,6 +1005,7 @@ onMounted(() => {
   window.addEventListener("keydown", handleKeyPress);
   initSpeechSynthesis();
   loadReadingRecords();
+  loadReaderSettings();
 });
 
 onUnmounted(() => {
@@ -887,6 +1020,14 @@ onUnmounted(() => {
     <!-- 头部 -->
     <header class="reader-header">
       <div class="header-title-group">
+        <button 
+          v-if="state.isReading" 
+          @click="toggleReading"
+          class="back-home-btn"
+          title="🏠 返回首页"
+        >
+          🏠
+        </button>
         <h1 class="reader-title">{{ state.fileName || '📖 小说阅读器' }}</h1>
         <span v-if="state.isReading" class="progress-badge">{{ progress }}%</span>
       </div>
@@ -903,20 +1044,20 @@ onUnmounted(() => {
         
         <button 
           v-if="state.isReading" 
-          @click="toggleAutoRead"
-          :class="['auto-read-btn', { active: state.autoReadEnabled }]"
-          :title="state.autoReadEnabled ? '停止自动阅读' : '开始自动阅读'"
+          @click="toggleSpeaking"
+          :class="['auto-read-btn', { active: state.isSpeaking }]"
+          :title="state.isSpeaking ? '停止朗读' : '开始朗读 (L)'"
         >
-          {{ state.autoReadEnabled ? '⏸️' : '▶️' }}
+          {{ state.isSpeaking ? '🔊' : '🔇' }}
         </button>
         
         <button 
           v-if="state.isReading" 
-          @click="toggleSpeaking"
-          :class="['voice-btn', { speaking: state.isSpeaking }]"
-          :title="state.isSpeaking ? '停止朗读' : '开始朗读'"
+          @click="toggleAutoRead"
+          :class="['voice-btn', { speaking: state.autoReadEnabled }]"
+          :title="state.autoReadEnabled ? '停止自动阅读' : '开始自动阅读 (A)'"
         >
-          {{ state.isSpeaking ? '🔊' : '🔇' }}
+          {{ state.autoReadEnabled ? '⏸️' : '▶️' }}
         </button>
         
         <button 
@@ -952,17 +1093,10 @@ onUnmounted(() => {
       :auto-read-speed="state.autoReadSpeed"
       :volume="state.volume"
       @update:show-settings="state.showSettings = $event"
-      @increase-font-size="increaseFontSize"
-      @decrease-font-size="decreaseFontSize"
-      @toggle-pagination="togglePagination"
-      @adjust-lines-per-page="adjustLinesPerPage"
+      @apply-settings="handleApplySettings"
       @change-voice="changeVoice"
       @toggle-speaking="toggleSpeaking"
       @toggle-auto-read="toggleAutoRead"
-      @set-speed-preset="setSpeedPreset"
-      @update:speech-rate="state.speechRate = $event"
-      @update:auto-read-speed="setAutoReadSpeed($event)"
-      @update:volume="state.volume = $event"
     />
 
     <!-- 主要内容区 -->
@@ -1088,13 +1222,21 @@ onUnmounted(() => {
   background: rgba(255, 255, 255, 0.3);
 }
 
-.settings-btn, .chapter-btn, .auto-read-btn, .voice-btn {
+.settings-btn, .chapter-btn, .auto-read-btn, .voice-btn, .back-home-btn {
   background: none;
   border: none;
   cursor: pointer;
   padding: 0.5rem;
   border-radius: 50%;
   transition: all 0.3s;
+}
+
+.back-home-btn {
+  font-size: 1.3rem;
+}
+
+.back-home-btn:hover {
+  background: rgba(255, 255, 255, 0.3);
 }
 
 .settings-btn:hover, .chapter-btn:hover:not(:disabled), 

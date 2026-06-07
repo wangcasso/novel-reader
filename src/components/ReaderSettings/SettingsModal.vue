@@ -1,4 +1,15 @@
 <script setup lang="ts">
+import { ref, onMounted, watch } from 'vue';
+
+interface ReaderSettings {
+  fontSize: number;
+  enablePagination: boolean;
+  linesPerPage: number;
+  speechRate: number;
+  autoReadSpeed: number;
+  volume: number;
+}
+
 interface Props {
   showSettings: boolean;
   fontSize: number;
@@ -17,51 +28,123 @@ const props = defineProps<Props>();
 
 const emit = defineEmits<{
   (e: 'update:showSettings', value: boolean): void;
-  (e: 'increase-font-size'): void;
-  (e: 'decrease-font-size'): void;
-  (e: 'toggle-pagination'): void;
-  (e: 'adjust-lines-per-page', delta: number): void;
+  (e: 'apply-settings', settings: ReaderSettings): void;
   (e: 'change-voice', index: number): void;
   (e: 'toggle-speaking'): void;
   (e: 'toggle-auto-read'): void;
-  (e: 'set-speed-preset', preset: 'slow' | 'medium' | 'fast'): void;
-  (e: 'update:speechRate', value: number): void;
-  (e: 'update:autoReadSpeed', value: number): void;
-  (e: 'update:volume', value: number): void;
 }>();
+
+const SETTINGS_KEY = 'novel-reader-settings';
+
+const localSettings = ref<ReaderSettings>({
+  fontSize: props.fontSize,
+  enablePagination: props.enablePagination,
+  linesPerPage: props.linesPerPage,
+  speechRate: props.speechRate,
+  autoReadSpeed: props.autoReadSpeed,
+  volume: props.volume,
+});
+
+const loadSettings = () => {
+  try {
+    const saved = localStorage.getItem(SETTINGS_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved) as ReaderSettings;
+      localSettings.value = { ...localSettings.value, ...parsed };
+      console.log('已加载保存的设置');
+    }
+  } catch (error) {
+    console.error('加载设置失败:', error);
+  }
+};
+
+const saveSettings = () => {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(localSettings.value));
+    console.log('设置已保存');
+  } catch (error) {
+    console.error('保存设置失败:', error);
+  }
+};
+
+const handleConfirm = () => {
+  saveSettings();
+  emit('apply-settings', { ...localSettings.value });
+  emit('update:showSettings', false);
+};
 
 const handleClose = () => {
   emit('update:showSettings', false);
 };
 
-const handleFontSizeChange = (event: Event) => {
+const adjustFontSize = (delta: number) => {
+  localSettings.value.fontSize = Math.max(12, Math.min(36, localSettings.value.fontSize + delta));
+};
+
+const togglePagination = () => {
+  localSettings.value.enablePagination = !localSettings.value.enablePagination;
+};
+
+const adjustLinesPerPage = (delta: number) => {
+  localSettings.value.linesPerPage = Math.max(10, Math.min(50, localSettings.value.linesPerPage + delta));
+};
+
+const handleFontSizeInput = (event: Event) => {
   const target = event.target as HTMLInputElement;
   const value = parseInt(target.value);
-  if (value < 12 || value > 36) {
-    target.value = Math.max(12, Math.min(36, value)).toString();
+  localSettings.value.fontSize = Math.max(12, Math.min(36, isNaN(value) ? localSettings.value.fontSize : value));
+};
+
+const handleLinesPerPageInput = (event: Event) => {
+  const target = event.target as HTMLInputElement;
+  const value = parseInt(target.value);
+  localSettings.value.linesPerPage = Math.max(10, Math.min(50, isNaN(value) ? localSettings.value.linesPerPage : value));
+};
+
+const setSpeedPreset = (preset: 'slow' | 'medium' | 'fast') => {
+  switch (preset) {
+    case 'slow':
+      localSettings.value.autoReadSpeed = 5000;
+      break;
+    case 'medium':
+      localSettings.value.autoReadSpeed = 3000;
+      break;
+    case 'fast':
+      localSettings.value.autoReadSpeed = 1500;
+      break;
   }
 };
 
-const handleLinesPerPageChange = (event: Event) => {
-  const target = event.target as HTMLInputElement;
-  let value = parseInt(target.value);
-  
-  // 限制在有效范围内
-  if (isNaN(value) || value < 10) {
-    value = 10;
-  } else if (value > 50) {
-    value = 50;
+watch(() => props.showSettings, (newVal) => {
+  if (newVal) {
+    const saved = localStorage.getItem(SETTINGS_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved) as ReaderSettings;
+      localSettings.value = {
+        ...parsed,
+        fontSize: parsed.fontSize ?? props.fontSize,
+        enablePagination: parsed.enablePagination ?? props.enablePagination,
+        linesPerPage: parsed.linesPerPage ?? props.linesPerPage,
+        speechRate: parsed.speechRate ?? props.speechRate,
+        autoReadSpeed: parsed.autoReadSpeed ?? props.autoReadSpeed,
+        volume: parsed.volume ?? props.volume,
+      };
+    } else {
+      localSettings.value = {
+        fontSize: props.fontSize,
+        enablePagination: props.enablePagination,
+        linesPerPage: props.linesPerPage,
+        speechRate: props.speechRate,
+        autoReadSpeed: props.autoReadSpeed,
+        volume: props.volume,
+      };
+    }
   }
-  
-  // 计算与当前值的差值，通过 emit 通知父组件更新
-  const delta = value - props.linesPerPage;
-  if (delta !== 0) {
-    emit('adjust-lines-per-page', delta);
-  }
-  
-  // 确保输入框显示正确的值
-  target.value = value.toString();
-};
+});
+
+onMounted(() => {
+  loadSettings();
+});
 </script>
 
 <template>
@@ -78,32 +161,30 @@ const handleLinesPerPageChange = (event: Event) => {
         </div>
         
         <div class="settings-content">
-          <!-- 左侧：基础设置 -->
           <div class="settings-section">
             <h3 class="section-title">📖 基础设置</h3>
             
-            <!-- 字体大小 -->
             <div class="setting-group">
-              <label class="group-label">字体大小：{{ fontSize }}px</label>
+              <label class="group-label">字体大小：{{ localSettings.fontSize }}px</label>
               <div class="font-controls">
                 <button 
-                  @click="$emit('decrease-font-size')" 
-                  :disabled="fontSize <= 12" 
+                  @click="adjustFontSize(-2)" 
+                  :disabled="localSettings.fontSize <= 12" 
                   class="control-btn-icon"
                 >
                   －
                 </button>
                 <input 
                   type="number" 
-                  :value="fontSize"
-                  @change="handleFontSizeChange"
+                  :value="localSettings.fontSize"
+                  @input="handleFontSizeInput"
                   class="font-input"
                   min="12"
                   max="36"
                 />
                 <button 
-                  @click="$emit('increase-font-size')" 
-                  :disabled="fontSize >= 36" 
+                  @click="adjustFontSize(2)" 
+                  :disabled="localSettings.fontSize >= 36" 
                   class="control-btn-icon"
                 >
                   ＋
@@ -111,47 +192,45 @@ const handleLinesPerPageChange = (event: Event) => {
               </div>
             </div>
 
-            <!-- 阅读模式 -->
             <div class="setting-group">
               <label class="group-label">📄 阅读模式</label>
               <div class="mode-toggle">
                 <button
-                  @click="$emit('toggle-pagination')"
-                  :class="['mode-btn', { active: !enablePagination }]"
+                  @click="togglePagination"
+                  :class="['mode-btn', { active: !localSettings.enablePagination }]"
                 >
                   📜 滚动模式
                 </button>
                 <button
-                  @click="$emit('toggle-pagination')"
-                  :class="['mode-btn', { active: enablePagination }]"
+                  @click="togglePagination"
+                  :class="['mode-btn', { active: localSettings.enablePagination }]"
                 >
                   📖 分页模式
                 </button>
               </div>
               
-              <!-- 每页行数设置（分页模式下） -->
-              <div v-if="enablePagination" class="lines-per-page-setting">
+              <div v-if="localSettings.enablePagination" class="lines-per-page-setting">
                 <label class="sub-label">每页显示行数</label>
                 <div class="lines-input-group">
                   <button
-                    @click="$emit('adjust-lines-per-page', -5)"
-                    :disabled="linesPerPage <= 10"
+                    @click="adjustLinesPerPage(-5)"
+                    :disabled="localSettings.linesPerPage <= 10"
                     class="control-btn-icon"
                   >
                     －
                   </button>
                   <input 
                     type="number"
-                    :value="linesPerPage"
-                    @change="handleLinesPerPageChange"
+                    :value="localSettings.linesPerPage"
+                    @input="handleLinesPerPageInput"
                     class="lines-input"
                     min="10"
                     max="50"
                     step="1"
                   />
                   <button
-                    @click="$emit('adjust-lines-per-page', 5)"
-                    :disabled="linesPerPage >= 50"
+                    @click="adjustLinesPerPage(5)"
+                    :disabled="localSettings.linesPerPage >= 50"
                     class="control-btn-icon"
                   >
                     ＋
@@ -162,11 +241,9 @@ const handleLinesPerPageChange = (event: Event) => {
             </div>
           </div>
 
-          <!-- 右侧：语音与朗读设置 -->
           <div class="settings-section">
             <h3 class="section-title">🔊 语音与朗读</h3>
             
-            <!-- 语音选择 -->
             <div class="setting-group" v-if="availableVoices.length > 0">
               <label class="group-label">选择语音</label>
               <select
@@ -180,7 +257,6 @@ const handleLinesPerPageChange = (event: Event) => {
               </select>
             </div>
 
-            <!-- 朗读控制 -->
             <div class="setting-group">
               <label class="group-label">朗读控制</label>
               <div class="read-controls-grid">
@@ -200,19 +276,17 @@ const handleLinesPerPageChange = (event: Event) => {
               </div>
             </div>
 
-            <!-- 语速和阅读速度 -->
             <div class="setting-group">
               <label class="group-label">⚡ 速度设置</label>
               
               <div class="speed-control-item">
-                <label class="sub-label">朗读语速：{{ speechRate.toFixed(1) }}x</label>
+                <label class="sub-label">朗读语速：{{ localSettings.speechRate.toFixed(1) }}x</label>
                 <input
                   type="range"
                   min="0.5"
                   max="2"
                   step="0.1"
-                  :value="speechRate"
-                  @input="$emit('update:speechRate', parseFloat(($event.target as HTMLInputElement).value))"
+                  v-model.number="localSettings.speechRate"
                   class="slider"
                 />
                 <div class="slider-labels">
@@ -223,23 +297,23 @@ const handleLinesPerPageChange = (event: Event) => {
               </div>
 
               <div class="speed-control-item">
-                <label class="sub-label">自动翻页速度：{{ (autoReadSpeed / 1000).toFixed(1) }}秒/行</label>
+                <label class="sub-label">自动翻页速度：{{ (localSettings.autoReadSpeed / 1000).toFixed(1) }}秒/行</label>
                 <div class="speed-presets-row">
                   <button
-                    @click="$emit('set-speed-preset', 'slow')"
-                    :class="['preset-btn', { active: autoReadSpeed === 5000 }]"
+                    @click="setSpeedPreset('slow')"
+                    :class="['preset-btn', { active: localSettings.autoReadSpeed === 5000 }]"
                   >
                     🐢 慢
                   </button>
                   <button
-                    @click="$emit('set-speed-preset', 'medium')"
-                    :class="['preset-btn', { active: autoReadSpeed === 3000 }]"
+                    @click="setSpeedPreset('medium')"
+                    :class="['preset-btn', { active: localSettings.autoReadSpeed === 3000 }]"
                   >
                     🚶 中
                   </button>
                   <button
-                    @click="$emit('set-speed-preset', 'fast')"
-                    :class="['preset-btn', { active: autoReadSpeed === 1500 }]"
+                    @click="setSpeedPreset('fast')"
+                    :class="['preset-btn', { active: localSettings.autoReadSpeed === 1500 }]"
                   >
                     🐇 快
                   </button>
@@ -249,8 +323,7 @@ const handleLinesPerPageChange = (event: Event) => {
                   min="1000"
                   max="10000"
                   step="500"
-                  :value="autoReadSpeed"
-                  @input="$emit('update:autoReadSpeed', parseFloat(($event.target as HTMLInputElement).value))"
+                  v-model.number="localSettings.autoReadSpeed"
                   class="slider"
                 />
                 <div class="slider-labels">
@@ -261,7 +334,6 @@ const handleLinesPerPageChange = (event: Event) => {
               </div>
             </div>
 
-            <!-- 音量控制 -->
             <div class="setting-group">
               <label class="group-label">🔈 音量</label>
               <input
@@ -269,21 +341,27 @@ const handleLinesPerPageChange = (event: Event) => {
                 min="0"
                 max="1"
                 step="0.1"
-                :value="volume"
-                @input="$emit('update:volume', parseFloat(($event.target as HTMLInputElement).value))"
+                v-model.number="localSettings.volume"
                 class="slider"
               />
               <div class="slider-labels">
                 <span>静音</span>
-                <span>{{ Math.round(volume * 100) }}%</span>
+                <span>{{ Math.round(localSettings.volume * 100) }}%</span>
                 <span>最大</span>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- 底部快捷键提示 -->
         <div class="settings-footer">
+          <div class="footer-actions">
+            <button @click="handleClose" class="cancel-btn">
+              ❌ 取消
+            </button>
+            <button @click="handleConfirm" class="confirm-btn">
+              ✅ 确定
+            </button>
+          </div>
           <div class="shortcut-hints">
             <span class="shortcut-item">⌨️ <strong>L</strong> 开关朗读</span>
             <span class="shortcut-item">⌨️ <strong>A</strong> 开关自动阅读</span>
@@ -297,7 +375,6 @@ const handleLinesPerPageChange = (event: Event) => {
 </template>
 
 <style scoped>
-/* 样式保持不变，直接从原文件复制 */
 .settings-modal-overlay {
   position: fixed;
   top: 0;
@@ -640,6 +717,46 @@ const handleLinesPerPageChange = (event: Event) => {
   padding: 1rem 1.5rem;
   border-top: 1px solid #e0e0e0;
   background: #f8f9fa;
+}
+
+.footer-actions {
+  display: flex;
+  justify-content: center;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.confirm-btn {
+  padding: 0.75rem 2.5rem;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+  border: none;
+  border-radius: 8px;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.3s;
+}
+
+.confirm-btn:hover {
+  opacity: 0.9;
+  transform: translateY(-2px);
+}
+
+.cancel-btn {
+  padding: 0.75rem 2.5rem;
+  background: #e0e0e0;
+  color: #666;
+  border: none;
+  border-radius: 8px;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.3s;
+}
+
+.cancel-btn:hover {
+  background: #d0d0d0;
 }
 
 .shortcut-hints {

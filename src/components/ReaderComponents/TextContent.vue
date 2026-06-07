@@ -179,7 +179,8 @@ onUnmounted(() => {
 
 defineExpose({
   calculateDisplayLines,
-  totalPages
+  totalPages,
+  lineToParagraphMap
 });
 </script>
 
