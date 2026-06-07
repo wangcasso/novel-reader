@@ -220,6 +220,20 @@ const loadReadingRecord = (record: ReadingRecord) => {
 
   state.value.chapters = parseChapters(record.content!);
 
+  // 延迟计算页面，确保 TextContent 组件已初始化
+  setTimeout(() => {
+    if (state.value.enablePagination && textContentRef.value) {
+      const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
+      if (lineToParagraphMapRef) {
+        const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
+        const displayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
+        if (displayLineIndex >= 0) {
+          state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+        }
+      }
+    }
+  }, 100);
+
   console.log(
     `已恢复阅读记录：${record.fileName} - 第 ${record.currentLineIndex + 1} 行`
   );
@@ -797,14 +811,25 @@ const adjustLinesPerPage = (delta: number) => {
   
   // 如果行数发生变化，需要重新计算当前页码，保持阅读连续性
   if (oldValue !== state.value.linesPerPage && state.value.enablePagination && textContentRef.value) {
-    // 计算当前朗读行在新设置下应该在哪一页
+    // 找到当前浏览页面第一行在新设置下所在的页面
     const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
     if (lineToParagraphMapRef) {
       const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
-      const displayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
-      if (displayLineIndex >= 0) {
-        const newPage = Math.floor(displayLineIndex / state.value.linesPerPage);
-        state.value.currentPage = newPage;
+      
+      // 当前页面第一行的显示索引（使用旧的每页行数计算）
+      const currentPageFirstDisplayLine = state.value.currentPage * oldValue;
+      
+      // 找到这个显示行对应的段落索引
+      if (currentPageFirstDisplayLine < lineToParagraphMap.length) {
+        const paragraphIndex = lineToParagraphMap[currentPageFirstDisplayLine];
+        
+        // 找到该段落对应的第一个显示行索引
+        const newDisplayLineIndex = lineToParagraphMap.indexOf(paragraphIndex);
+        if (newDisplayLineIndex >= 0) {
+          // 用新的每页行数计算新页面
+          const newPage = Math.floor(newDisplayLineIndex / state.value.linesPerPage);
+          state.value.currentPage = newPage;
+        }
       }
     }
     saveReadingRecord();
@@ -816,11 +841,7 @@ const handleProgressChange = (event: Event) => {
   const newIndex = parseInt(target.value);
   
   if (newIndex >= 0 && newIndex < state.value.lines.length) {
-    const wasSpeaking = state.value.isSpeaking;
-    
-    state.value.currentLineIndex = newIndex;
-    saveReadingRecord();
-    
+    // 进度条翻页只改变页面，不改变阅读位置（currentLineIndex）
     if (state.value.enablePagination && textContentRef.value) {
       const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
       if (lineToParagraphMapRef) {
@@ -830,13 +851,6 @@ const handleProgressChange = (event: Event) => {
           state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
         }
       }
-    }
-    
-    if (wasSpeaking) {
-      if (state.value.speechSynth) {
-        state.value.speechSynth.cancel();
-      }
-      speakCurrentLine();
     }
   }
 };
@@ -1158,9 +1172,9 @@ onUnmounted(() => {
 
 <style scoped>
 .novel-reader {
-  width: 95%;
+  /* width: 95%; */
   max-width: 100%;
-  margin: 0 auto;
+  /* margin: 0 auto; */
   min-height: 100vh;
   background-color: #fff;
   box-shadow: 0 0 20px rgba(0, 0, 0, 0.1);

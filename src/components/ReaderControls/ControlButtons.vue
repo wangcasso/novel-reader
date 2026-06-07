@@ -51,11 +51,11 @@ const emit = defineEmits<{
         </button>
       </div>
       
-      <!-- 回到阅读页按钮 -->
+      <!-- 回到阅读页按钮 - 常驻显示 -->
       <button
-        v-if="!isOnReadingPage && isSpeaking"
         @click="$emit('go-to-reading-page')"
         class="control-btn-return"
+        :class="{ 'active': !isOnReadingPage && isSpeaking }"
         title="回到当前朗读页"
       >
         📍 回到第{{ currentReadingPage + 1 }}页
@@ -184,19 +184,31 @@ const emit = defineEmits<{
 
 .control-btn-return {
   padding: 0.4rem 1rem;
-  background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
-  color: white;
-  border: none;
+  background: #e0e0e0;
+  color: #999;
+  border: 1px solid #ddd;
   border-radius: 8px;
   font-size: 0.85rem;
   font-weight: 600;
-  cursor: pointer;
+  cursor: default;
   transition: all 0.3s;
+  min-width: 120px;
+  white-space: nowrap;
+}
+
+.control-btn-return.active {
+  background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+  color: white;
+  border: none;
+  cursor: pointer;
   animation: pulse 2s infinite;
 }
 
 .control-btn-return:hover {
   opacity: 0.9;
+}
+
+.control-btn-return.active:hover {
   transform: translateY(-2px);
   box-shadow: 0 4px 12px rgba(245, 87, 108, 0.4);
 }
