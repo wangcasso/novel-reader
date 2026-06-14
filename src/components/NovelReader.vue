@@ -131,6 +131,21 @@ interface ReaderSettings {
   volume: number;
 }
 
+const calculatePageForDisplayIndex = (displayLineIndex: number): number => {
+  if (!state.value.enablePagination || !textContentRef.value) return 0;
+  
+  const pageStartIndicesRef = (textContentRef.value as any).pageStartIndices;
+  if (!pageStartIndicesRef) return 0;
+  
+  const pageStartIndices = pageStartIndicesRef.value || pageStartIndicesRef;
+  for (let i = pageStartIndices.length - 1; i >= 0; i--) {
+    if (pageStartIndices[i] <= displayLineIndex) {
+      return i;
+    }
+  }
+  return 0;
+};
+
 const handleApplySettings = (settings: ReaderSettings) => {
   state.value.fontSize = settings.fontSize;
   state.value.enablePagination = settings.enablePagination;
@@ -145,7 +160,7 @@ const handleApplySettings = (settings: ReaderSettings) => {
       const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
       const displayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
       if (displayLineIndex >= 0) {
-        state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+        state.value.currentPage = calculatePageForDisplayIndex(displayLineIndex);
       }
     }
   }
@@ -220,7 +235,6 @@ const loadReadingRecord = (record: ReadingRecord) => {
 
   state.value.chapters = parseChapters(record.content!);
 
-  // 延迟计算页面，确保 TextContent 组件已初始化
   setTimeout(() => {
     if (state.value.enablePagination && textContentRef.value) {
       const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
@@ -228,7 +242,7 @@ const loadReadingRecord = (record: ReadingRecord) => {
         const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
         const displayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
         if (displayLineIndex >= 0) {
-          state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+          state.value.currentPage = calculatePageForDisplayIndex(displayLineIndex);
         }
       }
     }
@@ -308,7 +322,29 @@ const parseChapters = (content: string) => {
 
 const goToChapter = (chapter: ChapterInfo) => {
   if (chapter.lineIndex >= 0 && chapter.lineIndex < state.value.lines.length) {
-    goToLine(chapter.lineIndex);
+    state.value.currentLineIndex = chapter.lineIndex;
+    saveReadingRecord();
+    
+    if (state.value.enablePagination && textContentRef.value) {
+      const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
+      const pageStartIndicesRef = (textContentRef.value as any).pageStartIndices;
+      
+      if (lineToParagraphMapRef && pageStartIndicesRef) {
+        const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
+        const pageStartIndices = pageStartIndicesRef.value || pageStartIndicesRef;
+        
+        const displayLineIndex = lineToParagraphMap.indexOf(chapter.lineIndex);
+        if (displayLineIndex >= 0) {
+          for (let i = pageStartIndices.length - 1; i >= 0; i--) {
+            if (pageStartIndices[i] <= displayLineIndex) {
+              state.value.currentPage = i;
+              break;
+            }
+          }
+        }
+      }
+    }
+    
     state.value.showChapterList = false;
     console.log(`已跳转到章节：${chapter.title}`);
   }
@@ -380,20 +416,25 @@ const speakCurrentLine = () => {
       let shouldGoToNextPage = false;
       
       if (state.value.enablePagination && textContentRef.value) {
-        const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
-        if (lineToParagraphMapRef) {
-          const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
-          const currentDisplayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
-          const nextPageStartIndex = (state.value.currentPage + 1) * state.value.linesPerPage;
+          const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
+          const pageStartIndicesRef = (textContentRef.value as any).pageStartIndices;
           
-          if (currentDisplayLineIndex >= 0 && currentDisplayLineIndex >= nextPageStartIndex - 1) {
+          if (lineToParagraphMapRef && pageStartIndicesRef) {
+            const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
+            const pageStartIndices = pageStartIndicesRef.value || pageStartIndicesRef;
+            
+            const currentDisplayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
             const nextDisplayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex + 1);
-            if (nextDisplayLineIndex >= nextPageStartIndex) {
-              shouldGoToNextPage = true;
+            
+            if (currentDisplayLineIndex >= 0 && nextDisplayLineIndex >= 0) {
+              const currentPage = calculatePageForDisplayIndex(currentDisplayLineIndex);
+              const nextPage = calculatePageForDisplayIndex(nextDisplayLineIndex);
+              if (nextPage > currentPage) {
+                shouldGoToNextPage = true;
+              }
             }
           }
         }
-      }
 
       if (shouldGoToNextPage) {
         state.value.currentPage++;
@@ -483,24 +524,18 @@ const progress = computed(() => {
 const currentReadingPage = computed(() => {
   if (!state.value.enablePagination) return 0;
   
-  // 通过 lineToParagraphMap 找到当前段落对应的显示行索引
   if (textContentRef.value) {
     const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
     if (lineToParagraphMapRef) {
       const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
       const displayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
       if (displayLineIndex >= 0) {
-        return Math.floor(displayLineIndex / state.value.linesPerPage);
+        return calculatePageForDisplayIndex(displayLineIndex);
       }
     }
   }
   
-  // 回退到简单计算（基于段落数估算）
-  const totalPagesVal = textContentRef.value?.totalPages ?? 0;
-  const totalDisplayLines = totalPagesVal > 0 ? totalPagesVal * state.value.linesPerPage : state.value.lines.length;
-  const avgLinesPerParagraph = totalDisplayLines / state.value.lines.length;
-  const estimatedDisplayLine = state.value.currentLineIndex * avgLinesPerParagraph;
-  return Math.floor(estimatedDisplayLine / state.value.linesPerPage);
+  return state.value.currentPage;
 });
 
 const isOnReadingPage = computed(() => {
@@ -750,18 +785,16 @@ const goToLine = (index: number) => {
   if (index >= 0 && index < state.value.lines.length) {
     const wasSpeaking = state.value.isSpeaking;
     
-    // 单击只设置高亮位置，不跳转页面
     state.value.currentLineIndex = index;
     saveReadingRecord();
     
-    // 只有在朗读时才自动跳转到目标行所在页面
-    if (wasSpeaking && state.value.enablePagination && textContentRef.value) {
+    if (state.value.enablePagination && textContentRef.value) {
       const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
       if (lineToParagraphMapRef) {
         const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
         const displayLineIndex = lineToParagraphMap.indexOf(index);
         if (displayLineIndex >= 0) {
-          state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+          state.value.currentPage = calculatePageForDisplayIndex(displayLineIndex);
         }
       }
     }
@@ -781,18 +814,16 @@ const handleLineDoubleClick = (index: number) => {
       state.value.speechSynth.cancel();
     }
     
-    // 双击更新朗读位置（同时也是高亮位置）
     state.value.currentLineIndex = index;
     saveReadingRecord();
     
-    // 查找该段落对应的显示行索引，然后计算页面
     if (state.value.enablePagination && textContentRef.value) {
       const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
       if (lineToParagraphMapRef) {
         const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
         const displayLineIndex = lineToParagraphMap.indexOf(index);
         if (displayLineIndex >= 0) {
-          state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+          state.value.currentPage = calculatePageForDisplayIndex(displayLineIndex);
         }
       }
     }
@@ -809,27 +840,14 @@ const adjustLinesPerPage = (delta: number) => {
   const oldValue = state.value.linesPerPage;
   state.value.linesPerPage = Math.max(10, Math.min(50, newValue));
   
-  // 如果行数发生变化，需要重新计算当前页码，保持阅读连续性
   if (oldValue !== state.value.linesPerPage && state.value.enablePagination && textContentRef.value) {
-    // 找到当前浏览页面第一行在新设置下所在的页面
     const lineToParagraphMapRef = (textContentRef.value as any).lineToParagraphMap;
     if (lineToParagraphMapRef) {
       const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
       
-      // 当前页面第一行的显示索引（使用旧的每页行数计算）
-      const currentPageFirstDisplayLine = state.value.currentPage * oldValue;
-      
-      // 找到这个显示行对应的段落索引
-      if (currentPageFirstDisplayLine < lineToParagraphMap.length) {
-        const paragraphIndex = lineToParagraphMap[currentPageFirstDisplayLine];
-        
-        // 找到该段落对应的第一个显示行索引
-        const newDisplayLineIndex = lineToParagraphMap.indexOf(paragraphIndex);
-        if (newDisplayLineIndex >= 0) {
-          // 用新的每页行数计算新页面
-          const newPage = Math.floor(newDisplayLineIndex / state.value.linesPerPage);
-          state.value.currentPage = newPage;
-        }
+      const displayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
+      if (displayLineIndex >= 0) {
+        state.value.currentPage = calculatePageForDisplayIndex(displayLineIndex);
       }
     }
     saveReadingRecord();
@@ -889,7 +907,7 @@ const togglePagination = () => {
       const lineToParagraphMap = lineToParagraphMapRef.value || lineToParagraphMapRef;
       const displayLineIndex = lineToParagraphMap.indexOf(state.value.currentLineIndex);
       if (displayLineIndex >= 0) {
-        state.value.currentPage = Math.floor(displayLineIndex / state.value.linesPerPage);
+        state.value.currentPage = calculatePageForDisplayIndex(displayLineIndex);
       }
     }
   }
